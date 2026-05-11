@@ -1,0 +1,204 @@
+{
+  "name": "03 - Reportes Periódicos Automáticos",
+  "nodes": [
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "hours",
+              "hoursInterval": 24
+            }
+          ]
+        }
+      },
+      "id": "schedule-trigger",
+      "name": "Programar: Diario 08:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT DATE(created_at) as fecha, COUNT(*) as total, COUNT(CASE WHEN nivel_urgencia = 'critico' THEN 1 END) as criticos, COUNT(CASE WHEN nivel_urgencia = 'alto' THEN 1 END) as altos, COUNT(CASE WHEN nivel_urgencia = 'moderado' THEN 1 END) as moderados, COUNT(CASE WHEN nivel_urgencia = 'bajo' THEN 1 END) as bajos, AVG(EXTRACT(EPOCH FROM (updated_at - created_at))/60) as tiempo_promedio, COUNT(CASE WHEN enviado_hce = true THEN 1 END) as sincronizados FROM triajes WHERE created_at >= CURRENT_DATE - INTERVAL '1 day' AND created_at < CURRENT_DATE GROUP BY DATE(created_at)"
+      },
+      "id": "query-metricas-dia",
+      "name": "Consultar Métricas del Día Anterior",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL Triage"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT u.username, COUNT(*) as total_triages, COUNT(CASE WHEN t.nivel_urgencia IN ('critico','alto') THEN 1 END) as urgentes FROM triajes t JOIN usuarios u ON t.id_usuario = u.id_usuario WHERE t.created_at >= CURRENT_DATE - INTERVAL '1 day' AND t.created_at < CURRENT_DATE GROUP BY u.username ORDER BY total_triages DESC"
+      },
+      "id": "query-por-profesional",
+      "name": "Métricas por Profesional",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [460, 460],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL Triage"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "mode": "combine",
+        "combinationMode": "mergeByIndex",
+        "options": {}
+      },
+      "id": "merge-data",
+      "name": "Combinar Datos",
+      "type": "n8n-nodes-base.merge",
+      "typeVersion": 2,
+      "position": [670, 380]
+    },
+    {
+      "parameters": {
+        "jsCode": "const metricas = ($items(\"Consultar Métricas del Día Anterior\")[0] || { json: {} }).json;\nconst profesionales = $items(\"Métricas por Profesional\").map(i => i.json);\n\nconst reporte = {\n  fecha: new Date().toISOString().split('T')[0],\n  periodo: '24 horas',\n  resumen: {\n    totalTriajes: parseInt(metricas.total) || 0,\n    criticos: parseInt(metricas.criticos) || 0,\n    altos: parseInt(metricas.altos) || 0,\n    moderados: parseInt(metricas.moderados) || 0,\n    bajos: parseInt(metricas.bajos) || 0,\n    tiempoPromedioMinutos: Math.round((parseFloat(metricas.tiempo_promedio) || 0) * 100) / 100,\n    tasaSincronizacion: metricas.total > 0 ? Math.round((parseInt(metricas.sincronizados) / parseInt(metricas.total)) * 10000) / 100 : 0\n  },\n  topProfesionales: profesionales.slice(0, 5)\n};\n\nreturn [{ json: reporte }];"
+      },
+      "id": "code-transform",
+      "name": "Transformar Datos",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 1,
+      "position": [880, 380]
+    },
+    {
+      "parameters": {
+        "content": "Vista previa del reporte diario generado automaticamente",
+        "height": 200,
+        "width": 300
+      },
+      "id": "sticky-reporte",
+      "name": "Vista Previa Reporte",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [1090, 250]
+    },
+    {
+      "parameters": {
+        "fromEmail": "sistema.triaje@clinica.com",
+        "toEmail": "gestion@clinica.com",
+        "subject": "Reporte Diario de Triajes - {{ $json.fecha }}",
+        "text": "Adjuntamos el reporte diario de triajes clinicos.\n\nResumen:\n- Total: {{ $json.resumen.totalTriajes }}\n- Criticos: {{ $json.resumen.criticos }}\n- Altos: {{ $json.resumen.altos }}\n- Moderados: {{ $json.resumen.moderados }}\n- Bajos: {{ $json.resumen.bajos }}\n- Tiempo promedio: {{ $json.resumen.tiempoPromedioMinutos }} min\n- Tasa sincronizacion HCE: {{ $json.resumen.tasaSincronizacion }}%\n\nSaludos,\nSistema de Triaje Automatizado"
+      },
+      "id": "email-reporte",
+      "name": "Enviar Reporte por Email",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [1090, 400],
+      "credentials": {
+        "smtp": {
+          "id": "2",
+          "name": "SMTP Clinica"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO logs_auditoria (id_usuario, accion, detalles) VALUES (1, 'REPORTE_AUTOMATICO', 'Reporte diario generado: {{ $json.resumen.totalTriajes }} triajes procesados')"
+      },
+      "id": "log-reporte",
+      "name": "Registrar Envío",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1300, 400],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL Triage"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Programar: Diario 08:00": {
+      "main": [
+        [
+          {
+            "node": "Consultar Métricas del Día Anterior",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Métricas del Día Anterior": {
+      "main": [
+        [
+          {
+            "node": "Combinar Datos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Métricas por Profesional": {
+      "main": [
+        [
+          {
+            "node": "Combinar Datos",
+            "type": "main",
+            "index": 1
+          }
+        ]
+      ]
+    },
+    "Combinar Datos": {
+      "main": [
+        [
+          {
+            "node": "Transformar Datos",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Transformar Datos": {
+      "main": [
+        [
+          {
+            "node": "Vista Previa Reporte",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Enviar Reporte por Email",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Reporte por Email": {
+      "main": [
+        [
+          {
+            "node": "Registrar Envío",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveManualExecutions": true,
+    "timezone": "America/Lima"
+  },
+  "active": true
+}

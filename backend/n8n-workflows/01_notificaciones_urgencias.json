@@ -1,0 +1,201 @@
+{
+  "name": "01 - Notificaciones de Triajes Urgentes",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "alerta-triaje",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-trigger",
+      "name": "Webhook: Nuevo Triaje",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "SELECT t.id_triaje, t.nivel_urgencia, t.sintomas, t.presion_sistolica, t.presion_diastolica, t.frecuencia_cardiaca, t.temperatura, t.saturacion_o2, p.nombre as nombre_paciente, p.contacto, t.created_at as hora_triaje, u.email as email_medico FROM triajes t JOIN pacientes p ON t.id_paciente = p.id_paciente LEFT JOIN usuarios u ON t.id_usuario = u.id_usuario WHERE t.id_triaje = {{ $json.body.id_triaje || $json.id_triaje || 0 }}"
+      },
+      "id": "query-detalles",
+      "name": "Obtener Detalles del Triaje",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL Triage"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "string": [
+            {
+              "value1": "={{ $json.nivel_urgencia }}",
+              "operation": "equal",
+              "value2": "critico"
+            },
+            {
+              "value1": "={{ $json.nivel_urgencia }}",
+              "operation": "equal",
+              "value2": "alto"
+            }
+          ]
+        },
+        "combineOperation": "any"
+      },
+      "id": "if-urgente",
+      "name": "¿Es Urgencia? (Alto/Crítico)",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [670, 300]
+    },
+    {
+      "parameters": {
+        "fromEmail": "sistema.triaje@clinica.com",
+        "toEmail": "={{ $json.email_medico }}",
+        "subject": "ALERTA: Triaje {{ $json.nivel_urgencia }} - {{ $json.nombre_paciente }}",
+        "text": "ALERTA DE TRIAJE URGENTE\n\nDATOS DEL PACIENTE:\n- Nombre: {{ $json.nombre_paciente }}\n- Contacto: {{ $json.contacto }}\n\nSIGNOS VITALES:\n- Presion: {{ $json.presion_sistolica }}/{{ $json.presion_diastolica }} mmHg\n- FC: {{ $json.frecuencia_cardiaca }} lpm\n- Temp: {{ $json.temperatura }} C\n- SatO2: {{ $json.saturacion_o2 }}%\n\nSINTOMAS:\n{{ $json.sintomas }}\n\nHORA TRIAJE: {{ $json.hora_triaje }}\n\nACCION REQUERIDA: Atencion inmediata\n\nSistema de Triaje Automatizado\nEste es un mensaje automatico"
+      },
+      "id": "email-node",
+      "name": "Enviar Email de Alerta",
+      "type": "n8n-nodes-base.emailSend",
+      "typeVersion": 2,
+      "position": [880, 250],
+      "credentials": {
+        "smtp": {
+          "id": "2",
+          "name": "SMTP Clinica"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "chatId": "7873337012",
+        "text": "=🚨 <b>ALERTA DE TRIAJE {{ $json.nivel_urgencia.toUpperCase() }}</b> 🚨\n\n👤 <b>Paciente:</b> {{ $json.nombre_paciente }}\n📞 <b>Contacto:</b> {{ $json.contacto }}\n🌡️ <b>Signos Vitales:</b>\n- PA: {{ $json.presion_sistolica }}/{{ $json.presion_diastolica }} mmHg\n- FC: {{ $json.frecuencia_cardiaca }} lpm\n- Temp: {{ $json.temperatura }}°C\n- SatO2: {{ $json.saturacion_o2 }}%\n\n📝 <b>Síntomas:</b>\n{{ $json.sintomas }}\n\n⏰ <b>Hora:</b> {{ $json.hora_triaje }}\n\n⚠️ <b>Requiere atención inmediata</b>",
+        "additionalFields": {
+          "parse_mode": "HTML"
+        }
+      },
+      "id": "telegram-node",
+      "name": "Notificar por Telegram",
+      "type": "n8n-nodes-base.telegram",
+      "typeVersion": 1,
+      "position": [880, 400],
+      "credentials": {
+        "telegramApi": {
+          "id": "3",
+          "name": "Telegram Bot Clinica"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "INSERT INTO logs_auditoria (id_usuario, accion, detalles, ip_address) VALUES (1, 'NOTIFICACION_URGENCIA', 'Alerta enviada para triaje #{{ $json.id_triaje }} nivel {{ $json.nivel_urgencia }}', 'n8n-automation') RETURNING id_log"
+      },
+      "id": "log-notificacion",
+      "name": "Registrar en Logs",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1090, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL Triage"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "content": "Triaje de nivel bajo o moderado - No se requiere notificacion urgente",
+        "height": 200,
+        "width": 300
+      },
+      "id": "sticky-bajo",
+      "name": "Triaje No Urgente",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [880, 550]
+    }
+  ],
+  "connections": {
+    "Webhook: Nuevo Triaje": {
+      "main": [
+        [
+          {
+            "node": "Obtener Detalles del Triaje",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Obtener Detalles del Triaje": {
+      "main": [
+        [
+          {
+            "node": "¿Es Urgencia? (Alto/Crítico)",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Es Urgencia? (Alto/Crítico)": {
+      "main": [
+        [
+          {
+            "node": "Enviar Email de Alerta",
+            "type": "main",
+            "index": 0
+          },
+          {
+            "node": "Notificar por Telegram",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Triaje No Urgente",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Email de Alerta": {
+      "main": [
+        [
+          {
+            "node": "Registrar en Logs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Notificar por Telegram": {
+      "main": [
+        [
+          {
+            "node": "Registrar en Logs",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveManualExecutions": true,
+    "callerPolicy": "workflowsFromSameOwner"
+  },
+  "active": true
+}

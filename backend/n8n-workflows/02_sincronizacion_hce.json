@@ -1,0 +1,232 @@
+{
+  "name": "02 - Sincronización con HCE",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "sync-hce",
+        "responseMode": "lastNode",
+        "options": {}
+      },
+      "id": "webhook-hce",
+      "name": "Webhook: Sincronizar HCE",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 1,
+      "position": [250, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=SELECT t.id_triaje, t.id_paciente, t.nivel_urgencia, t.recomendaciones, t.sintomas, ri.nivel_urgencia_sugerido, ri.diagnosticos_diferenciales, ri.confianza_modelo, p.nombre, p.fecha_nacimiento, p.genero, p.id_hce_externo FROM triajes t JOIN pacientes p ON t.id_paciente = p.id_paciente LEFT JOIN resultados_ia ri ON t.id_triaje = ri.id_triaje WHERE t.id_triaje = {{ $json.body.id_triaje || $json.id_triaje || 0 }} AND t.enviado_hce = false"
+      },
+      "id": "query-hce-data",
+      "name": "Obtener Datos para HCE",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [460, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL Triage"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "url": "=http://127.0.0.1:6000/api/hce/{{ $json.id_hce_externo || $json.id_paciente }}",
+        "method": "GET",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "hce_mock_key_2024"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "consultar-hce",
+      "name": "Consultar Historia Clínica",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [670, 300]
+    },
+    {
+      "parameters": {
+        "url": "http://127.0.0.1:6000/api/hce/registrar-triaje",
+        "method": "POST",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "X-API-Key",
+              "value": "hce_mock_key_2024"
+            },
+            {
+              "name": "Content-Type",
+              "value": "application/json"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ \"id_paciente\": ($node[\"Obtener Datos para HCE\"].json[\"id_hce_externo\"] || $node[\"Obtener Datos para HCE\"].json[\"id_paciente\"] || '').toString(), \"id_triaje\": parseInt($node[\"Obtener Datos para HCE\"].json[\"id_triaje\"] || 0), \"nivel_urgencia\": $node[\"Obtener Datos para HCE\"].json[\"nivel_urgencia\"] || 'bajo', \"recomendaciones\": ($node[\"Obtener Datos para HCE\"].json[\"recomendaciones\"] || '').toString(), \"ia_diagnosticos\": ($node[\"Obtener Datos para HCE\"].json[\"diagnosticos_diferenciales\"] || '').toString(), \"confianza_ia\": parseFloat($node[\"Obtener Datos para HCE\"].json[\"confianza_modelo\"] || 0) }) }}",
+        "options": {}
+      },
+      "id": "enviar-hce",
+      "name": "Enviar Resultado a HCE",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 3,
+      "position": [880, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "number": [
+            {
+              "value1": "={{ $json.statusCode }}",
+              "operation": "equal",
+              "value2": 200
+            }
+          ]
+        }
+      },
+      "id": "if-hce-ok",
+      "name": "¿Envío Exitoso?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1090, 300]
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=UPDATE triajes SET enviado_hce = true, updated_at = CURRENT_TIMESTAMP WHERE id_triaje = {{ $node[\"Obtener Datos para HCE\"].json[\"id_triaje\"] }}"
+      },
+      "id": "marcar-enviado",
+      "name": "Marcar como Sincronizado",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1300, 250],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL Triage"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO logs_auditoria (id_usuario, accion, detalles) VALUES (1, 'SINCRONIZACION_HCE', 'Triaje #{{ $node[\"Obtener Datos para HCE\"].json[\"id_triaje\"] }} sincronizado exitosamente con HCE')"
+      },
+      "id": "log-sync",
+      "name": "Registrar Sincronización",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1510, 300],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL Triage"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "operation": "executeQuery",
+        "query": "=INSERT INTO logs_auditoria (id_usuario, accion, detalles) VALUES (1, 'ERROR_SINCRONIZACION', 'Fallo al sincronizar triaje #{{ $node[\"Obtener Datos para HCE\"].json[\"id_triaje\"] }} - Status: {{ $json.statusCode }}')"
+      },
+      "id": "log-error",
+      "name": "Registrar Error",
+      "type": "n8n-nodes-base.postgres",
+      "typeVersion": 2,
+      "position": [1300, 400],
+      "credentials": {
+        "postgres": {
+          "id": "1",
+          "name": "PostgreSQL Triage"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Webhook: Sincronizar HCE": {
+      "main": [
+        [
+          {
+            "node": "Obtener Datos para HCE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Obtener Datos para HCE": {
+      "main": [
+        [
+          {
+            "node": "Consultar Historia Clínica",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Consultar Historia Clínica": {
+      "main": [
+        [
+          {
+            "node": "Enviar Resultado a HCE",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Enviar Resultado a HCE": {
+      "main": [
+        [
+          {
+            "node": "¿Envío Exitoso?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "¿Envío Exitoso?": {
+      "main": [
+        [
+          {
+            "node": "Marcar como Sincronizado",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Registrar Error",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Marcar como Sincronizado": {
+      "main": [
+        [
+          {
+            "node": "Registrar Sincronización",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "saveManualExecutions": true
+  },
+  "active": true
+}
